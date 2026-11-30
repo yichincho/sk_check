@@ -44,4 +44,14 @@ object Watch {
 
     /** 每種排序第一次按下時的方向：加入順序、代號照原本順序／由小到大，其他由大到小。 */
     fun defaultDesc(by: WatchSort) = by != WatchSort.CODE && by != WatchSort.ADDED
+
+    /** 觀察清單下拉選單保留的選股表週數。 */
+    const val RECENT_WEEKS = 2
+
+    /** 選股表的週別（新到舊），只留最近 [n] 週；每週帶當週選到的代號。 */
+    fun sheetWeeks(snapshots: List<Snapshot>, n: Int = RECENT_WEEKS): List<Pair<String, Set<String>>> =
+        snapshots.filter { it.id.startsWith(Sheet.ID_PREFIX) }
+            .map { it.id.removePrefix(Sheet.ID_PREFIX) to it.rows.map { r -> r.code }.toSet() }
+            .sortedByDescending { it.first }
+            .take(n)
 }

@@ -28,7 +28,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +69,9 @@ import com.yichincho.skcheck.data.todayTaipei
 
 fun Stock.firedToday(today: String) = rules.any { it.lastFiredDay == today }
 
+private const val SCOPE_RECENT = "recent"
+private const val SCOPE_ALL = "all"
+
 @Composable
 fun WatchScreen(onOpen: (String) -> Unit, onAdd: () -> Unit) {
     val stocks by Store.stocks.collectAsStateWithLifecycle()
@@ -74,14 +82,24 @@ fun WatchScreen(onOpen: (String) -> Unit, onAdd: () -> Unit) {
     val settings by Store.settings.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
+    /** 選股表週別下拉：RECENT = 最近 2 週、ALL = 全部，其他是某一週的日期。 */
+    var scope by rememberSaveable { mutableStateOf(SCOPE_RECENT) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     val today = todayTaipei()
-    val fired = stocks.filter { it.firedToday(today) }
-    val held = stocks.filter { s -> trades.filter { it.symbol == s.symbol }.sumOf { if (it.side.name == "BUY") it.qty else -it.qty } > 0 }
+    val weeks = Watch.sheetWeeks(shots)
+    val scopeCodes: Set<String>? = when (scope) {
+        SCOPE_ALL -> null
+        SCOPE_RECENT -> if (weeks.isEmpty()) null else weeks.flatMap { it.second }.toSet()
+        else -> weeks.firstOrNull { it.first == scope }?.second ?: weeks.flatMap { it.second }.toSet().ifEmpty { null }
+    }
+    val scoped = if (scopeCodes == null) stocks else stocks.filter { it.code in scopeCodes }
+    val fired = scoped.filter { it.firedToday(today) }
+    val held = scoped.filter { s -> trades.filter { it.symbol == s.symbol }.sumOf { if (it.side.name == "BUY") it.qty else -it.qty } > 0 }
     val picked = when (filter) {
         1 -> fired
         2 -> held
-        else -> stocks
+        else -> scoped
     }
     val shown = Watch.sort(Watch.filter(picked, query), settings.watchSort, settings.watchSortDesc)
     val newest = stocks.maxOfOrNull { it.quoteTime } ?: 0
@@ -117,8 +135,36 @@ fun WatchScreen(onOpen: (String) -> Unit, onAdd: () -> Unit) {
                 Text("今天 ${fired.size} 檔已觸發，點一下查看再決定要不要買", fontSize = 14.sp)
             }
         }
+        if (weeks.isNotEmpty()) {
+            fun label(key: String): String = when (key) {
+                SCOPE_ALL -> "全部股票 · ${stocks.size} 檔"
+                SCOPE_RECENT -> "最近 ${weeks.size} 週選股 · ${stocks.count { s -> weeks.any { s.code in it.second } }} 檔"
+                else -> {
+                    val i = weeks.indexOfFirst { it.first == key }
+                    val codes = weeks.getOrNull(i)?.second.orEmpty()
+                    (if (i == 0) "最新 " else "前一週 ") + "$key 選股 · ${stocks.count { it.code in codes }} 檔"
+                }
+            }
+            val current = if (scope == SCOPE_ALL || weeks.any { it.first == scope }) scope else SCOPE_RECENT
+            ExposedDropdownMenuBox(
+                expanded = menuOpen, onExpandedChange = { menuOpen = it },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            ) {
+                OutlinedTextField(
+                    value = label(current), onValueChange = {}, readOnly = true, singleLine = true,
+                    label = { Text("選股週別") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuOpen) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                )
+                ExposedDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    (listOf(SCOPE_RECENT) + weeks.map { it.first } + SCOPE_ALL).forEach { key ->
+                        DropdownMenuItem(text = { Text(label(key)) }, onClick = { scope = key; menuOpen = false })
+                    }
+                }
+            }
+        }
         Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("全部 ${stocks.size}") })
+            FilterChip(selected = filter == 0, onClick = { filter = 0 }, label = { Text("全部 ${scoped.size}") })
             FilterChip(selected = filter == 1, onClick = { filter = 1 }, label = { Text("已觸發 ${fired.size}") })
             FilterChip(selected = filter == 2, onClick = { filter = 2 }, label = { Text("已持有 ${held.size}") })
         }

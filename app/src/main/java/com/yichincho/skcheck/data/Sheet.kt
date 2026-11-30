@@ -13,7 +13,7 @@ import java.time.ZoneId
 object Sheet {
     /** 從 Sheet 來的紀錄沒有圖片，用這個 model 名稱和 id 前綴分辨。 */
     const val MODEL = "Google Sheet"
-    private const val ID_PREFIX = "sheet-"
+    const val ID_PREFIX = "sheet-"
 
     data class Week(val week: String, val settle: String, val summary: String, val rows: List<ShotRow>)
 

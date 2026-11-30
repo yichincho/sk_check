@@ -41,4 +41,19 @@ class WatchSortTest {
         assertFalse(Watch.isLimitUp(list[0]))
         assertFalse(Watch.isLimitUp(list[2]))
     }
+
+    @Test
+    fun keepsOnlyLatestTwoSheetWeeks() {
+        fun row(code: String) = ShotRow(code, "", "", "", "", "", "", "")
+        fun shot(id: String, vararg codes: String) = Snapshot(id, 0, "", "", "", "", "", codes.map(::row), emptyList())
+        val shots = listOf(
+            shot(Sheet.snapshotId("2026-11-09"), "1101"),
+            shot(Sheet.snapshotId("2026-11-23"), "8114", "8210"),
+            shot("shot-123", "2330"),
+            shot(Sheet.snapshotId("2026-11-16"), "8210", "2317"),
+        )
+        val weeks = Watch.sheetWeeks(shots)
+        assertEquals(listOf("2026-11-23", "2026-11-16"), weeks.map { it.first })
+        assertEquals(setOf("8114", "8210"), weeks[0].second)
+    }
 }
