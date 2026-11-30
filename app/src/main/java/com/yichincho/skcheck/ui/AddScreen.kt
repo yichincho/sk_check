@@ -21,7 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -185,16 +189,6 @@ private fun CsvTab() {
     Text("UTF-8 或 Big5 都可以；空白的跌幅／漲幅用預設值；已在清單的代號會更新規則。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
     if (items.isNotEmpty()) {
-        Panel {
-            Text("讀到 ${items.size} 檔", fontWeight = FontWeight.Bold)
-            items.forEach { c ->
-                val parts = listOfNotNull(
-                    c.buyPrice?.let { "≤ ${fmtPrice(it)}" }, c.sellPrice?.let { "≥ ${fmtPrice(it)}" },
-                    c.dropPct?.let { "跌 ${fmtNum(it)}%" }, c.risePct?.let { "漲 ${fmtNum(it)}%" },
-                )
-                Text("${c.code} ${c.name}  ${parts.joinToString(" · ")}", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-            }
-        }
         Button(
             onClick = {
                 val list = items.map { NewStock(it.code, it.name, it.buyPrice, it.sellPrice, it.dropPct, it.risePct, note = it.note) }
@@ -209,6 +203,18 @@ private fun CsvTab() {
         ) { Text(if (busy.isNotEmpty()) busy else "加入 ${items.size} 檔", fontWeight = FontWeight.Bold) }
     }
     Report(report)
+    if (items.isNotEmpty()) {
+        Panel {
+            Text("讀到 ${items.size} 檔", fontWeight = FontWeight.Bold)
+            items.forEach { c ->
+                val parts = listOfNotNull(
+                    c.buyPrice?.let { "≤ ${fmtPrice(it)}" }, c.sellPrice?.let { "≥ ${fmtPrice(it)}" },
+                    c.dropPct?.let { "跌 ${fmtNum(it)}%" }, c.risePct?.let { "漲 ${fmtNum(it)}%" },
+                )
+                Text("${c.code} ${c.name}  ${parts.joinToString(" · ")}", fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
 }
 
 @Composable
@@ -245,6 +251,9 @@ private fun SheetTab() {
     var report by remember { mutableStateOf(listOf<String>()) }
     /** key = 週別|代號 */
     val checked = remember { mutableStateMapOf<String, Boolean>() }
+    /** 下拉選單目前顯示的週別（只列最近 2 週）。 */
+    var pickedWeek by rememberSaveable { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
     val ready = settings.sheetUrl.isNotBlank() && settings.sheetToken.isNotBlank()
 
     LaunchedEffect(loads, ready) {
@@ -284,20 +293,64 @@ private fun SheetTab() {
     val watching = stocks.map { it.code }.toSet()
     val latest = Sheet.latestByCode(weeks)
     val repeats = Sheet.repeatCounts(weeks)
-    val dupCodes = repeats.filterValues { it > 1 }.keys
-    if (dupCodes.isNotEmpty()) {
-        Panel {
-            Text("重複選到 ${dupCodes.size} 檔", fontWeight = FontWeight.Bold)
-            Text(dupCodes.joinToString("、") { c -> "${latest[c]?.second?.name ?: c} ×${repeats[c]}" }, fontSize = 13.sp)
-            Text("漲跌提醒一律用最新那次的買進價當基準；舊的那幾列不能勾。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    val chosen = latest.values.filter { (w, r) -> checked[w.week + "|" + r.code] == true && r.code !in watching }
+
+    // 加入按鈕放最上面，代號再多也不用滑到底。
+    if (weeks.isNotEmpty()) {
+        Button(
+            onClick = {
+                Store.scope.launch {
+                    report = Store.addStocks(chosen.map { (w, r) ->
+                        NewStock(input = r.code, name = r.name, basePrice = Sheet.buyPrice(r), baseNote = Sheet.baseNote(w.week), note = r.reason)
+                    }) { busy = it }
+                    chosen.groupBy({ it.first.week }, { it.second.code }).forEach { (week, codes) ->
+                        val syms = Store.stocks.value.filter { it.code in codes }.map { it.symbol }
+                        Store.updateSnapshot(Sheet.snapshotId(week)) { it.copy(added = (it.added + syms).distinct()) }
+                    }
+                    checked.clear()
+                    busy = ""
+                }
+            },
+            enabled = chosen.isNotEmpty() && busy.isEmpty() && !loading,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text(if (busy.isNotEmpty()) busy else "加入 ${chosen.size} 檔", fontWeight = FontWeight.Bold) }
     }
-    weeks.forEach { w ->
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                Text("${w.week} ～ ${w.settle}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (w.summary.isNotBlank()) Text(w.summary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Report(report)
+
+    // 只留最近 2 週可以選，用下拉選單切換。
+    val recent = weeks.take(RECENT_WEEKS)
+    val week = recent.firstOrNull { it.week == pickedWeek } ?: recent.firstOrNull()
+    if (week != null) {
+        ExposedDropdownMenuBox(expanded = menuOpen, onExpandedChange = { menuOpen = it }) {
+            OutlinedTextField(
+                value = weekLabel(week, recent),
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("選股週別（最近 ${RECENT_WEEKS} 週）") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuOpen) },
+                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+            )
+            ExposedDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                recent.forEach { w ->
+                    DropdownMenuItem(
+                        text = { Text(weekLabel(w, recent)) },
+                        onClick = { pickedWeek = w.week; menuOpen = false },
+                    )
+                }
             }
+        }
+        if (week.summary.isNotBlank()) Text(week.summary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        val dupCodes = week.rows.map { it.code }.filter { (repeats[it] ?: 1) > 1 }.distinct()
+        if (dupCodes.isNotEmpty()) {
+            Panel {
+                Text("這週有 ${dupCodes.size} 檔重複選到", fontWeight = FontWeight.Bold)
+                Text(dupCodes.joinToString("、") { c -> "${latest[c]?.second?.name ?: c} ×${repeats[c]}" }, fontSize = 13.sp)
+                Text("漲跌提醒一律用最新那次的買進價當基準；舊的那幾列不能勾。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        val w = week
+        Column {
             w.rows.forEach { r ->
                 val key = w.week + "|" + r.code
                 val newestWeek = latest[r.code]?.first?.week
@@ -325,26 +378,12 @@ private fun SheetTab() {
             }
         }
     }
+}
 
-    val chosen = latest.values.filter { (w, r) -> checked[w.week + "|" + r.code] == true && r.code !in watching }
-    if (weeks.isNotEmpty()) {
-        Button(
-            onClick = {
-                Store.scope.launch {
-                    report = Store.addStocks(chosen.map { (w, r) ->
-                        NewStock(input = r.code, name = r.name, basePrice = Sheet.buyPrice(r), baseNote = Sheet.baseNote(w.week), note = r.reason)
-                    }) { busy = it }
-                    chosen.groupBy({ it.first.week }, { it.second.code }).forEach { (week, codes) ->
-                        val syms = Store.stocks.value.filter { it.code in codes }.map { it.symbol }
-                        Store.updateSnapshot(Sheet.snapshotId(week)) { it.copy(added = (it.added + syms).distinct()) }
-                    }
-                    checked.clear()
-                    busy = ""
-                }
-            },
-            enabled = chosen.isNotEmpty() && busy.isEmpty() && !loading,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text(if (busy.isNotEmpty()) busy else "加入 ${chosen.size} 檔", fontWeight = FontWeight.Bold) }
-    }
-    Report(report)
+/** 選股表下拉選單只列最近幾週。 */
+private const val RECENT_WEEKS = 2
+
+private fun weekLabel(w: Sheet.Week, recent: List<Sheet.Week>): String {
+    val tag = if (w == recent.firstOrNull()) "最新" else "前一週"
+    return "$tag ${w.week} ～ ${w.settle} · ${w.rows.size} 檔"
 }
